@@ -30,3 +30,7 @@ credentials
 *.key
 
 .DS_Store
+saida/
+__pycache__/
+*.pyc
+.pytest_cache/
