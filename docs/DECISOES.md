@@ -1,79 +1,149 @@
 # Decisões técnicas
 
-> Template. Apague as instruções em itálico e preencha tudo com as **suas**
-> escolhas. Cada estágio e cada parte da nuvem precisa de uma entrada.
-> Argumentos genéricos ("é a mais usada", "é mais fácil") não pontuam.
-> Use fatos dos dados da MercadoFacil: tamanho, formato, cardinalidade,
-> distribuição, custo, tempo medido.
-
-## Como preencher uma entrada
-
-| Campo | O que escrever |
-|---|---|
-| **Problema** | O que o estágio precisa resolver, em uma frase, com o contexto dos dados. |
-| **Escolha** | O que você usou (ferramenta, API, técnica ou modelo) e como ficou o desenho. |
-| **Alternativas consideradas** | Ao menos uma outra opção real, e o que ela faria diferente. |
-| **Por que a escolha** | Argumentos ligados ao problema e aos dados, com números ou testes seus quando possível. |
-| **Limitações e riscos** | Onde a sua escolha falha, fica cara ou não escala. |
-| **O que mudaria em outro cenário** | Que mudança nos dados ou nos requisitos faria você trocar de escolha. |
-
-### Exemplo de forma (domínio fictício, não faz parte da prova)
-
-> **Problema:** deduplicar 2 milhões de cadastros de clientes de uma rede de
-> farmácias que chegam em CSV diário.
-> **Escolha:** chave composta de CPF normalizado e data de nascimento, mantendo o registro mais recente.
-> **Alternativas consideradas:** comparação aproximada de nomes.
-> **Por que a escolha:** 98% dos registros têm CPF válido (medido em 50 mil
-> linhas), a chave exata é determinística e roda em uma passada. A comparação aproximada custaria
-> comparações quadráticas sem ganho para esses 98%.
-> **Limitações e riscos:** os 2% sem CPF não são deduplicados; CPF digitado errado gera duplicata.
-> **O que mudaria:** se a proporção sem CPF passasse de 10%, eu avaliaria combinar com comparação aproximada.
-
----
+## Ambiente (Dockerfile)
+- **Problema:** a correção constrói a imagem a partir do meu `Dockerfile` e executa `./run.sh` sem rede, então o ambiente precisa ser idêntico ao pedido (Python 3.10, JDK 17, versões do `requirements.txt`).
+- **Escolha:** `python:3.10-slim-bookworm` + `openjdk-17-jre-headless` + `procps`, depois `pip install -r requirements.txt` (o pyspark 3.5.1 já traz o Spark embutido). `JAVA_HOME` aponta para um link estável, e `COPY requirements.txt` vem antes do `COPY .` para aproveitar o cache de camadas.
+- **Alternativas consideradas:** `eclipse-temurin:17` com Python 3.10 instalado por cima; instalar um Spark standalone separado.
+- **Por que a escolha:** a imagem oficial do Python já fixa a 3.10, e o bookworm traz o JDK 17 em pacote; o pyspark do `pip` dispensa um Spark separado e mantém a versão presa ao `requirements.txt`. O `procps` é necessário porque o launcher do Spark usa `ps`. Os 20 testes passaram dentro do container construído por mim. Tamanho da imagem: [PREENCHER: `docker images mercadofacil`].
+- **Limitações e riscos:** o *build* precisa de internet; a execução não. Se o `apt` mudar o nome do diretório do JDK, o `ln -s` com curinga falha.
+- **O que mudaria em outro cenário:** com várias versões de Python no mesmo projeto, usaria imagem multi-estágio ou `pyenv`.
 
 ## wordcount
-- **Problema:**
-- **Escolha:**
-- **Alternativas consideradas:**
-- **Por que a escolha:**
-- **Limitações e riscos:**
-- **O que mudaria em outro cenário:**
+- **Problema:** contar palavras de `titles.txt` seguindo o paradigma de Hadoop/MapReduce, com as etapas visíveis no código. Contagem da amostra: [PREENCHER: nº de títulos e de palavras distintas].
+- **Escolha:** Python puro com as fases em funções separadas: *input split* (blocos de 10 mil linhas), `map` (emite `(palavra, 1)`), `combine` (pré-agregação local), `shuffle & sort` (ordena e agrupa por chave) e `reduce` (soma). A ordenação final é por `count` decrescente e `word` crescente.
+- **Alternativas consideradas:** `reduceByKey` do Spark; `collections.Counter` direto.
+- **Por que a escolha:** o enunciado cobra as fases do paradigma explícitas. `reduceByKey` e `Counter` escondem o shuffle. O *combiner* mostra a economia de dados enviados ao shuffle: títulos repetem muitas palavras (marca, categoria), então a pré-agregação por split reduz bastante os pares.
+- **Limitações e riscos:** o shuffle ordena os pares em memória de um único processo, sem paralelismo real; não escalaria para o texto completo de milhões de produtos.
+- **O que mudaria em outro cenário:** com `titles.txt` de GBs, usaria Hadoop Streaming ou Spark, com o mesmo desenho map/combine/reduce.
 
 ## stream
-(mesmos campos)
+- **Problema:** contar eventos por `event_type` consumindo `events.jsonl` como fluxo, não como lote.
+- **Escolha:** Spark Structured Streaming com fonte de arquivos. O arquivo é fatiado em ~20 pedaços numa pasta temporária e `maxFilesPerTrigger=1` faz cada micro-batch consumir um pedaço. `groupBy("event_type").count()` com `outputMode("complete")` acumula o estado, `trigger(availableNow=True)` encerra ao consumir tudo e o resultado sai de um sink de memória.
+- **Alternativas consideradas:** Kafka + Spark Structured Streaming; DStreams (API legada).
+- **Por que a escolha:** o container roda sem rede e sem broker, então Kafka não cabe na correção. A fonte de arquivos preserva o que importa no tema: micro-batches e estado acumulado. O esquema lê só `event_type`, o que evita custo de *parsing* de campos que a contagem não usa. Nº de micro-batches na amostra: [PREENCHER].
+- **Limitações e riscos:** não exercita offsets, partições nem tolerância a falhas do Kafka; o sink de memória não é durável.
+- **O que mudaria em outro cenário:** com eventos chegando em tempo real, leria de um tópico Kafka, com checkpoint em disco e um sink durável.
 
 ## NoSQL
-(mesmos campos)
+- **Problema:** responder "quantos produtos por categoria" sobre o catálogo, com um parser e um printer que preservam `parse(print(parse(x))) == parse(x)`.
+- **Escolha:** modelo documento (um documento por produto, com os campos `product_id`, `category`, `brand`, `price`, `title`). A consulta é uma agregação no estilo `$group` (`{"_id": "$category", "n": {"$sum": 1}}`) sobre uma coleção. O parser normaliza `product_id` para `int` e `price` para `float`, e mantém a ordem dos campos; o printer usa `json.dumps` sem reordenar chaves.
+- **Alternativas consideradas:** chave-valor; colunar; grafo.
+- **Por que a escolha:** o catálogo é consultado por atributos (categoria, marca), o que exclui chave-valor puro. Colunar compensa em escrita massiva e agregações sobre milhares de colunas, o que não é o caso (5 campos). Grafo exigiria relações entre produtos, que os dados não trazem. Documento casa com a forma natural do dado (JSON) e com a consulta pedida. Nº de categorias e de produtos: [PREENCHER].
+- **Limitações e riscos:** o *document store* é um mini-motor em Python, sem índices, persistência nem concorrência; categorias nulas ou com variações de grafia viram grupos distintos.
+- **O que mudaria em outro cenário:** com catálogo de milhões de itens, usaria MongoDB ou DynamoDB, com índice em `category`.
 
 ## RDD
-(mesmos campos)
+- **Problema:** somar o `price` das compras por usuário, usando a API de mais baixo nível do Spark.
+- **Escolha:** `textFile → filter → map(json.loads) → filter(purchase) → map((user_id, price)) → reduceByKey → sortByKey → collect`, com `user_id` convertido para `int` para ordenar numericamente.
+- **Alternativas consideradas:** DataFrame com `groupBy().sum()`; `groupByKey` seguido de soma.
+- **Por que a escolha:** o RDD é a abstração distribuída básica pedida. `reduceByKey` combina valores dentro de cada partição antes do shuffle; `groupByKey` enviaria todos os preços pela rede. Usuários com compra na amostra: [PREENCHER].
+- **Limitações e riscos:** sem o otimizador Catalyst nem o formato colunar, o RDD é mais lento e mais verboso; a soma em `float` pode acumular erro de arredondamento.
+- **O que mudaria em outro cenário:** em produção usaria DataFrames, e `DECIMAL` para valores monetários.
 
 ## SQL
-(mesmos campos)
+- **Problema:** calcular a receita por categoria juntando `events` e `products` por `product_id`.
+- **Escolha:** DataFrames lidos de Parquet, registrados como *temp views*, com `spark.sql` fazendo `JOIN`, filtro `event_type = 'purchase'`, `GROUP BY p.category` e `ORDER BY`. O preço vem de `events.price` (o `products.price` é outra coluna, então uso alias para não confundir).
+- **Alternativas consideradas:** a mesma lógica com a API de colunas do DataFrame (`join`, `groupBy`, `agg`); RDD com *join* manual.
+- **Por que a escolha:** o enunciado pede a API estruturada e a agregação em SQL. O Catalyst otimiza o plano, e o Parquet permite ler só as colunas usadas (`product_id`, `event_type`, `price`, `category`). Esta é a mesma regra que a camada gold usa em escala.
+- **Limitações e riscos:** um `product_id` ausente do catálogo some do `JOIN` interno; `SUM` em `double` pode ter erro de arredondamento.
+- **O que mudaria em outro cenário:** se `products` crescesse muito, avaliaria o *broadcast join* ou o particionamento por `product_id`; para dinheiro, usaria `DECIMAL(18,2)`.
 
 ## ML
-(mesmos campos)
+- **Problema:** prever se um evento é uma compra (`converteu`), com a configuração fixa do enunciado.
+- **Escolha:** `DecisionTreeClassifier(random_state=42)` com as features `price`, `price_ratio` e `user_bucket`, `train_test_split(test_size=0.3, random_state=42, shuffle=True)` e acurácia arredondada em 4 casas.
+- **Alternativas consideradas:** regressão logística; floresta aleatória.
+- **Por que a escolha:** é o modelo exigido pelo enunciado, para o resultado ser reproduzível. `event_type_idx` fica de fora porque é derivada do mesmo evento que gera o rótulo (`converteu = 1` quando o evento é `purchase`), o que é vazamento de dados: o modelo "acertaria" lendo a resposta. Acurácia obtida: [PREENCHER]; proporção da classe majoritária (linha de base): [PREENCHER].
+- **Limitações e riscos:** com classes desbalanceadas, a acurácia engana (quem prevê sempre "não comprou" já acerta a maioria); uma árvore sem poda tende ao sobreajuste.
+- **O que mudaria em outro cenário:** usaria precisão, revocação e AUC, validação cruzada e limite de profundidade.
 
 ## NLP
-(mesmos campos)
+- **Problema:** classificar o sentimento de cada avaliação e contar os tokens, seguindo o léxico do enunciado.
+- **Escolha:** `text.split()` para os tokens; conta tokens que estão nos conjuntos de positivos e de negativos (comparação exata); mais positivos dá `pos`, mais negativos dá `neg`, empate (inclusive 0 a 0) dá `neu`. Conjuntos (`set`) tornam cada consulta O(1).
+- **Alternativas consideradas:** modelo treinado (TF-IDF + regressão logística); normalizar caixa e pontuação antes de comparar.
+- **Por que a escolha:** o contrato é literal e pede o léxico exato. Sem rótulos externos, um modelo treinado só teria o `rating` como proxy. Concordância entre sentimento e `rating`: [PREENCHER].
+- **Limitações e riscos:** não trata negação ("não gostei" conta um positivo e um negativo), ironia, nem variações de grafia ou acento; o léxico é pequeno.
+- **O que mudaria em outro cenário:** com mais texto e rótulos, treinaria um classificador e normalizaria o texto.
 
 ## DW
-(mesmos campos)
+- **Problema:** obter as 5 categorias de maior receita, com `rank`.
+- **Escolha:** leitura do CSV do estágio `sql`, ordenação por receita decrescente e `category` crescente (desempate) e corte nas 5 primeiras. A receita é lida como `Decimal` para comparar sem erro de ponto flutuante.
+- **Alternativas consideradas:** `ROW_NUMBER()` / `RANK()` em SQL; `pandas.nlargest`.
+- **Por que a escolha:** a entrada é pequena (uma linha por categoria), então ordenar em memória é suficiente e deixa o desempate explícito. `RANK()` daria a mesma posição a empates, e o enunciado pede ranks sequenciais.
+- **Limitações e riscos:** não escalaria se a dimensão tivesse milhões de linhas; categoria nula não é tratada.
+- **O que mudaria em outro cenário:** com muitas categorias, calcularia o *top N* no próprio engine SQL.
 
 ## visualização
-(mesmos campos)
+- **Problema:** gerar o dataset do dashboard com a participação percentual de cada categoria (`pct_share`).
+- **Escolha:** `pct_share = revenue / soma das revenue do arquivo × 100`, 2 casas decimais, ordenado por `rank`; se a soma for zero, devolve 0,00 em vez de dividir por zero.
+- **Alternativas consideradas:** calcular o percentual sobre a receita total de todas as categorias, e não só das 5 do arquivo.
+- **Por que a escolha:** o contrato define a soma do próprio arquivo de entrada. Por isso a soma dos percentuais dá ~100% e o gráfico de composição fecha. Gráficos escolhidos: [PREENCHER: tipo e justificativa, de `visualizacao.md`].
+- **Limitações e riscos:** o percentual refere-se ao top 5, não ao total da empresa; arredondar cada linha pode fazer a soma dar 99,99% ou 100,01%.
+- **O que mudaria em outro cenário:** mostraria também "Outras categorias" para fechar 100% do faturamento.
 
 ## pipeline integrado
-(mesmos campos)
+- **Problema:** executar os estágios em cadeia e resumir os resultados em `pipeline_summary.json`.
+- **Escolha:** `pipeline.py` chama as funções dos estágios, em ordem de dependência (`sql → dw`), gravando os intermediários numa pasta temporária que é removida no final, e lê as saídas para montar o resumo (as 7 chaves exigidas, com `sentiment_counts` sempre com `neg`, `neu` e `pos`).
+- **Alternativas consideradas:** chamar `./run.sh` como subprocesso para cada estágio; reimplementar a lógica no pipeline.
+- **Por que a escolha:** reaproveitar as funções garante que pipeline e estágios isolados dão o mesmo resultado. Subprocessos pagariam a partida da JVM do Spark várias vezes.
+- **Limitações e riscos:** uma falha em qualquer estágio derruba o pipeline inteiro; o pipeline é sequencial, mesmo havendo estágios independentes.
+- **O que mudaria em outro cenário:** em produção, usaria um orquestrador (Airflow, Step Functions) com *retries* e paralelismo.
 
 ## api
-(mesmos campos)
+- **Problema:** expor os resultados por HTTP, somente leitura, atendendo clientes concorrentes, sem rede nem AWS.
+- **Escolha:** `ThreadingHTTPServer` da biblioteca padrão: serviço HTTP real, em processo próprio, uma thread por requisição, escutando em `0.0.0.0`. Os 4 arquivos são lidos uma vez na inicialização e nunca escritos. Respostas JSON em UTF-8 com chaves ordenadas; `404` e `405` com `{"erro": ...}`; o corpo de requisições com método não permitido é descartado e o `SIGTERM` encerra o servidor.
+- **Alternativas consideradas:** FastAPI + Uvicorn; Flask + Gunicorn.
+- **Por que a escolha:** não depende de pacote fora do `requirements.txt`, sobe em menos de 1 s (o limite é 30 s) e, como os dados são imutáveis em memória, as threads concorrentes não precisam de travas. Foi testada com 200 requisições concorrentes e como processo real via `run.sh`.
+- **Limitações e riscos:** sem TLS, autenticação ou HTTP/2; uma thread por requisição não escala para milhares de conexões simultâneas; os dados só mudam reiniciando o serviço.
+- **O que mudaria em outro cenário:** com tráfego alto ou dados que se atualizam, usaria Uvicorn/Gunicorn atrás de um proxy, com cache e recarga dos dados.
 
 ## Nuvem (AWS)
-Uma entrada para cada decisão abaixo, com os mesmos campos:
-- Alternativa ao recurso bloqueado para criar o bucket
-- Definição e propósito de cada camada (`raw`, `silver`, `gold`)
-- Regras de validação da silver e tratamento dos rejeitados
-- Escolha das tabelas gold
-- Tipo e número de workers do job
-- Organização física dos dados comparada no Athena
+
+> Esta seção descreve decisões **propostas**. Confirme cada uma ao implementar e registre números medidos.
+
+### Alternativa ao recurso bloqueado para criar o bucket
+- **Problema:** o recurso nativo `aws_s3_bucket` é bloqueado por uma SCP do Learner Lab, mas o bucket precisa existir, ser privado e ser esvaziado e removido no `destroy`.
+- **Escolha:** [PREENCHER: recurso ou técnica que você testou e que funcionou].
+- **Alternativas consideradas:** provider `awscc` (`awscc_s3_bucket`, via Cloud Control); `null_resource` com `local-exec` chamando a AWS CLI; módulo da comunidade. [PREENCHER: quais você testou e o resultado]
+- **Por que a escolha:** [PREENCHER: o que funcionou no seu Lab e o que o `destroy` exigiu para esvaziar o bucket].
+- **Limitações e riscos:** recursos fora do provider `aws` 5.31.0 têm outro ciclo de vida, e o `destroy` pode falhar com objetos remanescentes.
+- **O que mudaria em outro cenário:** fora do Learner Lab, usaria `aws_s3_bucket` com `force_destroy = true` e *versioning*.
+
+### Definição e propósito de cada camada
+- **Problema:** separar dado bruto, dado confiável e dado de negócio, para poder reprocessar e consultar com custo baixo.
+- **Escolha:** `raw/` guarda os arquivos exatamente como chegaram (reprocessável, trilha de auditoria); `silver/` guarda Parquet tipado e validado, uma linha por `event_id` válido; `quarentena/` guarda os rejeitados com o motivo; `gold/` guarda tabelas agregadas prontas para consulta.
+- **Alternativas consideradas:** uma única camada processada; sem `raw`, gravando só o resultado limpo.
+- **Por que a escolha:** guardar o `raw` permite refazer a silver quando a regra mudar sem pedir de novo ao sistema de origem. Separar a gold evita que o Athena escaneie o evento a evento para responder uma pergunta agregada. Volume por camada: [PREENCHER: `aws s3 ls --summarize`].
+- **Limitações e riscos:** três cópias do dado custam armazenamento; o `raw` pode conter dados pessoais (`user_id`) e exige controle de acesso.
+- **O que mudaria em outro cenário:** com dados sensíveis, aplicaria ciclo de vida (expirar o `raw` após N dias) e criptografia com chave própria.
+
+### Regras de validação da silver e tratamento dos rejeitados
+- **Problema:** garantir tipos corretos e eliminar registros inválidos sem perder rastro deles.
+- **Escolha:** conversão de tipos (`ts` epoch para timestamp, `price` para decimal); descarte de `event_id` duplicado (mantém um); rejeição de nulos em campos obrigatórios, de `event_type` fora de `view/add_to_cart/purchase` e de `price` não positivo ou nulo. Cada rejeitado vai para `quarentena/` com uma coluna `motivo`. As regras ficam documentadas em `aws-lab/REGRAS_SILVER.md`. Taxa de rejeição por motivo: [PREENCHER].
+- **Alternativas consideradas:** descartar os inválidos sem registro; corrigi-los (imputar preço).
+- **Por que a escolha:** descartar sem registro esconde problemas de qualidade na origem. Imputar preço inventaria receita. A quarentena permite auditar e reprocessar.
+- **Limitações e riscos:** a regra "preço inválido" depende da definição de negócio (preço zero em brinde?); a deduplicação por `event_id` mantém um registro arbitrário se os duplicados diferirem.
+- **O que mudaria em outro cenário:** definiria com o negócio quais preços são válidos e qual duplicado vence (o mais recente por `ts`).
+
+### Escolha das tabelas gold
+- **Problema:** entregar tabelas de negócio úteis, sendo uma delas a receita por categoria.
+- **Escolha:** `receita_por_categoria` (mesma regra do estágio `sql`, em escala) e [PREENCHER: segunda tabela, por exemplo `receita_por_usuario` ou `funil_por_event_type`].
+- **Alternativas consideradas:** [PREENCHER].
+- **Por que a escolha:** [PREENCHER: qual pergunta de negócio a segunda tabela responde].
+- **Limitações e riscos:** tabelas agregadas congelam uma visão; perguntas novas exigem recalcular a partir da silver.
+- **O que mudaria em outro cenário:** se as consultas variassem muito, manteria a silver particionada como fonte de consulta direta.
+
+### Tipo e número de workers do job
+- **Problema:** processar 5 milhões de eventos no Glue com custo e tempo razoáveis.
+- **Escolha:** [PREENCHER: tipo (ex.: G.1X) e número de workers (mínimo do Glue 4.0 é 2), com o tempo medido].
+- **Alternativas consideradas:** mais workers; G.2X.
+- **Por que a escolha:** [PREENCHER: tempo medido com volume pequeno e com o completo; justificar por que mais workers não compensariam].
+- **Limitações e riscos:** o tempo de partida do Glue (minutos) pesa mais que o processamento em volumes pequenos; poucos workers atrasam a execução em volumes maiores.
+- **O que mudaria em outro cenário:** com 1 TB por base, extrapolaria o tempo medido e dimensionaria os workers (cálculo em `nuvem.md`).
+
+### Organização física dos dados comparada no Athena
+- **Problema:** mostrar como a organização dos mesmos dados muda o volume escaneado e o tempo de consulta.
+- **Escolha:** [PREENCHER: as duas organizações comparadas, por exemplo Parquet sem partição vs. Parquet particionado por categoria, ou CSV vs. Parquet].
+- **Alternativas consideradas:** [PREENCHER].
+- **Por que a escolha:** [PREENCHER: bytes escaneados e tempo medidos no Athena, e a explicação: Parquet lê só as colunas usadas, e a partição evita ler arquivos fora do filtro].
+- **Limitações e riscos:** partições demais geram muitos arquivos pequenos, que são lentos; particionar por coluna de alta cardinalidade piora tudo.
+- **O que mudaria em outro cenário:** escolheria a chave de partição pela coluna mais filtrada nas consultas reais.
