@@ -1,0 +1,4 @@
+.git
+aws-lab/data
+aws-lab/infra/.terraform
+**/__pycache__
