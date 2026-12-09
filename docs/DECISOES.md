@@ -1,5 +1,8 @@
 # Decisões técnicas
 
+> Itens `[PREENCHER]` dependem de números medidos por você ou de decisões ainda não tomadas.
+> Releia tudo e ajuste com as suas palavras: o professor pode pedir que você explique cada escolha.
+
 ## Ambiente (Dockerfile)
 - **Problema:** a correção constrói a imagem a partir do meu `Dockerfile` e executa `./run.sh` sem rede, então o ambiente precisa ser idêntico ao pedido (Python 3.10, JDK 17, versões do `requirements.txt`).
 - **Escolha:** `python:3.10-slim-bookworm` + `openjdk-17-jre-headless` + `procps`, depois `pip install -r requirements.txt` (o pyspark 3.5.1 já traz o Spark embutido). `JAVA_HOME` aponta para um link estável, e `COPY requirements.txt` vem antes do `COPY .` para aproveitar o cache de camadas.
@@ -9,7 +12,7 @@
 - **O que mudaria em outro cenário:** com várias versões de Python no mesmo projeto, usaria imagem multi-estágio ou `pyenv`.
 
 ## wordcount
-- **Problema:** contar palavras de `titles.txt` seguindo o paradigma de Hadoop/MapReduce, com as etapas visíveis no código. Contagem da amostra: [PREENCHER: nº de títulos e de palavras distintas].
+- **Problema:** contar palavras de `titles.txt` seguindo o paradigma de Hadoop/MapReduce, com as etapas visíveis no código. Na amostra, 10 títulos; as palavras mais frequentes são `premium` e `umbrella` (4 ocorrências cada), seguidas de `camiseta`, `livro` e `tenis` (3 cada).
 - **Escolha:** Python puro com as fases em funções separadas: *input split* (blocos de 10 mil linhas), `map` (emite `(palavra, 1)`), `combine` (pré-agregação local), `shuffle & sort` (ordena e agrupa por chave) e `reduce` (soma). A ordenação final é por `count` decrescente e `word` crescente.
 - **Alternativas consideradas:** `reduceByKey` do Spark; `collections.Counter` direto.
 - **Por que a escolha:** o enunciado cobra as fases do paradigma explícitas. `reduceByKey` e `Counter` escondem o shuffle. O *combiner* mostra a economia de dados enviados ao shuffle: títulos repetem muitas palavras (marca, categoria), então a pré-agregação por split reduz bastante os pares.
@@ -18,9 +21,9 @@
 
 ## stream
 - **Problema:** contar eventos por `event_type` consumindo `events.jsonl` como fluxo, não como lote.
-- **Escolha:** Spark Structured Streaming com fonte de arquivos. O arquivo é fatiado em ~20 pedaços numa pasta temporária e `maxFilesPerTrigger=1` faz cada micro-batch consumir um pedaço. `groupBy("event_type").count()` com `outputMode("complete")` acumula o estado, `trigger(availableNow=True)` encerra ao consumir tudo e o resultado sai de um sink de memória.
+- **Escolha:** Spark Structured Streaming com fonte de arquivos. O arquivo é fatiado em pedaços numa pasta temporária (no máximo 20, com no mínimo 5 linhas cada: 12 pedaços na amostra de 60 eventos e 20 em escala) e `maxFilesPerTrigger=1` faz cada micro-batch consumir um pedaço. `groupBy("event_type").count()` com `outputMode("complete")` acumula o estado, `trigger(availableNow=True)` encerra ao consumir tudo e o resultado sai de um sink de memória.
 - **Alternativas consideradas:** Kafka + Spark Structured Streaming; DStreams (API legada).
-- **Por que a escolha:** o container roda sem rede e sem broker, então Kafka não cabe na correção. A fonte de arquivos preserva o que importa no tema: micro-batches e estado acumulado. O esquema lê só `event_type`, o que evita custo de *parsing* de campos que a contagem não usa. Nº de micro-batches na amostra: [PREENCHER].
+- **Por que a escolha:** o container roda sem rede e sem broker, então Kafka não cabe na correção. A fonte de arquivos preserva o que importa no tema: micro-batches e estado acumulado. O esquema lê só `event_type`, o que evita custo de *parsing* de campos que a contagem não usa. Na amostra, 12 micro-batches acumulam o estado até o resultado final: `add_to_cart` 14, `purchase` 6 e `view` 40 (60 eventos).
 - **Limitações e riscos:** não exercita offsets, partições nem tolerância a falhas do Kafka; o sink de memória não é durável.
 - **O que mudaria em outro cenário:** com eventos chegando em tempo real, leria de um tópico Kafka, com checkpoint em disco e um sink durável.
 
@@ -28,7 +31,7 @@
 - **Problema:** responder "quantos produtos por categoria" sobre o catálogo, com um parser e um printer que preservam `parse(print(parse(x))) == parse(x)`.
 - **Escolha:** modelo documento (um documento por produto, com os campos `product_id`, `category`, `brand`, `price`, `title`). A consulta é uma agregação no estilo `$group` (`{"_id": "$category", "n": {"$sum": 1}}`) sobre uma coleção. O parser normaliza `product_id` para `int` e `price` para `float`, e mantém a ordem dos campos; o printer usa `json.dumps` sem reordenar chaves.
 - **Alternativas consideradas:** chave-valor; colunar; grafo.
-- **Por que a escolha:** o catálogo é consultado por atributos (categoria, marca), o que exclui chave-valor puro. Colunar compensa em escrita massiva e agregações sobre milhares de colunas, o que não é o caso (5 campos). Grafo exigiria relações entre produtos, que os dados não trazem. Documento casa com a forma natural do dado (JSON) e com a consulta pedida. Nº de categorias e de produtos: [PREENCHER].
+- **Por que a escolha:** o catálogo é consultado por atributos (categoria, marca), o que exclui chave-valor puro. Colunar compensa em escrita massiva e agregações sobre milhares de colunas, o que não é o caso (5 campos). Grafo exigiria relações entre produtos, que os dados não trazem. Documento casa com a forma natural do dado (JSON) e com a consulta pedida. Na amostra, 10 produtos em 3 categorias (`eletronicos` 4, `livros` 3, `moda` 3).
 - **Limitações e riscos:** o *document store* é um mini-motor em Python, sem índices, persistência nem concorrência; categorias nulas ou com variações de grafia viram grupos distintos.
 - **O que mudaria em outro cenário:** com catálogo de milhões de itens, usaria MongoDB ou DynamoDB, com índice em `category`.
 
@@ -36,7 +39,7 @@
 - **Problema:** somar o `price` das compras por usuário, usando a API de mais baixo nível do Spark.
 - **Escolha:** `textFile → filter → map(json.loads) → filter(purchase) → map((user_id, price)) → reduceByKey → sortByKey → collect`, com `user_id` convertido para `int` para ordenar numericamente.
 - **Alternativas consideradas:** DataFrame com `groupBy().sum()`; `groupByKey` seguido de soma.
-- **Por que a escolha:** o RDD é a abstração distribuída básica pedida. `reduceByKey` combina valores dentro de cada partição antes do shuffle; `groupByKey` enviaria todos os preços pela rede. Usuários com compra na amostra: [PREENCHER].
+- **Por que a escolha:** o RDD é a abstração distribuída básica pedida. `reduceByKey` combina valores dentro de cada partição antes do shuffle; `groupByKey` enviaria todos os preços pela rede. Na amostra, 6 usuários têm compra, com 6 eventos `purchase` no total (uma compra por usuário).
 - **Limitações e riscos:** sem o otimizador Catalyst nem o formato colunar, o RDD é mais lento e mais verboso; a soma em `float` pode acumular erro de arredondamento.
 - **O que mudaria em outro cenário:** em produção usaria DataFrames, e `DECIMAL` para valores monetários.
 
@@ -52,7 +55,7 @@
 - **Problema:** prever se um evento é uma compra (`converteu`), com a configuração fixa do enunciado.
 - **Escolha:** `DecisionTreeClassifier(random_state=42)` com as features `price`, `price_ratio` e `user_bucket`, `train_test_split(test_size=0.3, random_state=42, shuffle=True)` e acurácia arredondada em 4 casas.
 - **Alternativas consideradas:** regressão logística; floresta aleatória.
-- **Por que a escolha:** é o modelo exigido pelo enunciado, para o resultado ser reproduzível. `event_type_idx` fica de fora porque é derivada do mesmo evento que gera o rótulo (`converteu = 1` quando o evento é `purchase`), o que é vazamento de dados: o modelo "acertaria" lendo a resposta. Acurácia obtida: [PREENCHER]; proporção da classe majoritária (linha de base): [PREENCHER].
+- **Por que a escolha:** é o modelo exigido pelo enunciado, para o resultado ser reproduzível. `event_type_idx` fica de fora porque é derivada do mesmo evento que gera o rótulo (`converteu = 1` quando o evento é `purchase`), o que é vazamento de dados: o modelo "acertaria" lendo a resposta. Acurácia obtida na amostra: 0,9444 (17 acertos em 18 exemplos de teste). Linha de base ("sempre não converteu"): cerca de 0,90, porque 54 dos 60 eventos não são compra. O ganho é pequeno e, com 18 exemplos de teste, muito instável.
 - **Limitações e riscos:** com classes desbalanceadas, a acurácia engana (quem prevê sempre "não comprou" já acerta a maioria); uma árvore sem poda tende ao sobreajuste.
 - **O que mudaria em outro cenário:** usaria precisão, revocação e AUC, validação cruzada e limite de profundidade.
 
@@ -69,15 +72,15 @@
 - **Escolha:** leitura do CSV do estágio `sql`, ordenação por receita decrescente e `category` crescente (desempate) e corte nas 5 primeiras. A receita é lida como `Decimal` para comparar sem erro de ponto flutuante.
 - **Alternativas consideradas:** `ROW_NUMBER()` / `RANK()` em SQL; `pandas.nlargest`.
 - **Por que a escolha:** a entrada é pequena (uma linha por categoria), então ordenar em memória é suficiente e deixa o desempate explícito. `RANK()` daria a mesma posição a empates, e o enunciado pede ranks sequenciais.
-- **Limitações e riscos:** não escalaria se a dimensão tivesse milhões de linhas; categoria nula não é tratada.
+- **Limitações e riscos:** na amostra só há 3 categorias (`livros` 885,52; `eletronicos` 679,58; `moda` 251,16), então o corte em 5 devolve todas; não escalaria se a dimensão tivesse milhões de linhas; categoria nula não é tratada.
 - **O que mudaria em outro cenário:** com muitas categorias, calcularia o *top N* no próprio engine SQL.
 
 ## visualização
 - **Problema:** gerar o dataset do dashboard com a participação percentual de cada categoria (`pct_share`).
 - **Escolha:** `pct_share = revenue / soma das revenue do arquivo × 100`, 2 casas decimais, ordenado por `rank`; se a soma for zero, devolve 0,00 em vez de dividir por zero.
 - **Alternativas consideradas:** calcular o percentual sobre a receita total de todas as categorias, e não só das 5 do arquivo.
-- **Por que a escolha:** o contrato define a soma do próprio arquivo de entrada. Por isso a soma dos percentuais dá ~100% e o gráfico de composição fecha. Gráficos escolhidos: [PREENCHER: tipo e justificativa, de `visualizacao.md`].
-- **Limitações e riscos:** o percentual refere-se ao top 5, não ao total da empresa; arredondar cada linha pode fazer a soma dar 99,99% ou 100,01%.
+- **Por que a escolha:** o contrato define a soma do próprio arquivo de entrada. Por isso a soma dos percentuais dá ~100% e o gráfico de composição fecha. Gráficos: barras horizontais da receita por categoria (comparar magnitudes) e rosca da participação percentual (composição do todo); detalhes em `visualizacao.md`.
+- **Limitações e riscos:** o percentual refere-se ao top 5, não ao total da empresa; arredondar cada linha pode desviar a soma de 100%: na amostra, 48,76 + 37,42 + 13,83 = 100,01%.
 - **O que mudaria em outro cenário:** mostraria também "Outras categorias" para fechar 100% do faturamento.
 
 ## pipeline integrado
