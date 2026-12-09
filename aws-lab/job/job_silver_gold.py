@@ -21,6 +21,7 @@ Saída (`--output`), sob a raiz informada:
 As regras de validação estão documentadas em aws-lab/REGRAS_SILVER.md.
 """
 import argparse
+import os
 
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
@@ -41,7 +42,9 @@ def criar_spark(local: bool) -> SparkSession:
     builder = SparkSession.builder.appName("mercadofacil-silver-gold")
     if local:  # fora do Glue (caminhos em disco): Spark local, sem depender de rede
         builder = (
-            builder.master("local[*]")
+            builder.master("local[4]")
+            .config("spark.driver.memory", os.environ.get("SPARK_DRIVER_MEMORY", "4g"))
+            .config("spark.sql.shuffle.partitions", "16")  # o padrão (200) estoura a heap no modo local
             .config("spark.ui.enabled", "false")
             .config("spark.driver.bindAddress", "127.0.0.1")
             .config("spark.driver.host", "127.0.0.1")
