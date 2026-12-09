@@ -24,7 +24,7 @@ Perguntas que a plataforma deve responder:
 | O3 | Garantir regras de formato | Ordenação, 2 casas decimais e cabeçalhos validados por testes automáticos |
 | O4 | Processar o dataset em escala na AWS | Glue Job `SUCCEEDED` sobre 5.000.000 eventos |
 | O5 | Qualidade de dados | Registros inválidos isolados em `quarentena/` com motivo; taxa de rejeição reportada |
-| O6 | Consulta analítica | Receita por categoria consultável no Athena em menos de [PREENCHER] s |
+| O6 | Consulta analítica | Receita por categoria consultável no Athena em menos de 5 s (medido: 0,41 s de execução) |
 | O7 | Custo | Estimativa de ponta a ponta para 1 TB por base, com premissas e fontes |
 | O8 | Documentação | Todos os documentos da seção 2 do enunciado entregues |
 
@@ -70,7 +70,12 @@ Escala: 5 milhões de eventos, 250 mil produtos e 1,25 milhão de reviews (cerca
 - **Glue em vez de cluster próprio.** O Learner Lab limita serviços e tempo; o Glue elimina a administração do Spark.
 - **API só de leitura.** Lê os arquivos na inicialização e nunca escreve, o que dispensa travas entre threads.
 
-[PREENCHER ao fim do projeto: **o que mudou em relação ao planejado e por quê**.]
+**O que mudou em relação ao planejado e por quê**
+- **Bucket:** o plano previa testar `awscc`, `null_resource` com a AWS CLI ou um módulo; a `null_resource` funcionou de primeira e foi a escolhida.
+- **Job local:** o primeiro teste em escala estourou a memória do Spark local (200 partições de shuffle). Passei a usar 16 partições e 4 GB no modo local; o Glue não foi afetado.
+- **Organização física:** além da tabela que o crawler cataloga, criei duas tabelas no Athena (Parquet sem partição e CSV) para a comparação do `nuvem.md`.
+- **Qualidade de dados:** o dataset em escala não tem registros inválidos (rejeição de 0%); as regras da silver foram validadas com um dataset sintético sujo.
+- **Stream:** a amostra passou a ser fatiada em mais micro-batches (mínimo de 5 linhas por arquivo) para o estágio exibir vários lotes.
 
 ## 6. Riscos
 

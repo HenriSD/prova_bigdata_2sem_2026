@@ -99,13 +99,13 @@
 
 ## Nuvem (AWS)
 
-> Esta seção descreve decisões **propostas**. Confirme cada uma ao implementar e registre números medidos.
+> Esta seção registra as decisões tomadas e os números medidos no Learner Lab em 09/12/2026.
 
 ### Alternativa ao recurso bloqueado para criar o bucket
 - **Problema:** o recurso nativo `aws_s3_bucket` é bloqueado por uma SCP do Learner Lab, mas o bucket precisa existir, ser privado e ser esvaziado e removido no `destroy`.
-- **Escolha:** [PREENCHER: recurso ou técnica que você testou e que funcionou].
-- **Alternativas consideradas:** provider `awscc` (`awscc_s3_bucket`, via Cloud Control); `null_resource` com `local-exec` chamando a AWS CLI; módulo da comunidade. [PREENCHER: quais você testou e o resultado]
-- **Por que a escolha:** [PREENCHER: o que funcionou no seu Lab e o que o `destroy` exigiu para esvaziar o bucket].
+- **Escolha:** `null_resource` com `local-exec` chamando a AWS CLI (`create-bucket`, bloqueio de acesso público e criptografia AES256), com um `provisioner` de `destroy` que esvazia e remove o bucket.
+- **Alternativas consideradas:** provider `awscc` (`awscc_s3_bucket`, via Cloud Control); `null_resource` com `local-exec` chamando a AWS CLI; módulo da comunidade. Testei apenas a `null_resource` com a AWS CLI, que funcionou na primeira tentativa; por isso não testei o `awscc` nem o módulo da comunidade. Também não testei o `aws_s3_bucket` nativo, que o enunciado informa estar bloqueado.
+- **Por que a escolha:** no Lab, `create-bucket`, `put-public-access-block` e `put-bucket-encryption` pela CLI funcionaram com a `LabRole`, e a solução exige só o provider `null` além do `aws` 5.31.0. O `destroy` precisa esvaziar o bucket antes de removê-lo: o `provisioner` roda `aws s3 rm --recursive` (inclusive `athena-resultados/`) e depois `delete-bucket`. O `terraform destroy` removeu os 5 recursos e o bucket deixou de existir (conferido com `aws s3 ls`).
 - **Limitações e riscos:** recursos fora do provider `aws` 5.31.0 têm outro ciclo de vida, e o `destroy` pode falhar com objetos remanescentes.
 - **O que mudaria em outro cenário:** fora do Learner Lab, usaria `aws_s3_bucket` com `force_destroy = true` e *versioning*.
 
@@ -113,13 +113,13 @@
 - **Problema:** separar dado bruto, dado confiável e dado de negócio, para poder reprocessar e consultar com custo baixo.
 - **Escolha:** `raw/` guarda os arquivos exatamente como chegaram (reprocessável, trilha de auditoria); `silver/` guarda Parquet tipado e validado, uma linha por `event_id` válido; `quarentena/` guarda os rejeitados com o motivo; `gold/` guarda tabelas agregadas prontas para consulta.
 - **Alternativas consideradas:** uma única camada processada; sem `raw`, gravando só o resultado limpo.
-- **Por que a escolha:** guardar o `raw` permite refazer a silver quando a regra mudar sem pedir de novo ao sistema de origem. Separar a gold evita que o Athena escaneie o evento a evento para responder uma pergunta agregada. Volume por camada: [PREENCHER: `aws s3 ls --summarize`].
+- **Por que a escolha:** guardar o `raw` permite refazer a silver quando a regra mudar sem pedir de novo ao sistema de origem. Separar a gold evita que o Athena escaneie o evento a evento para responder uma pergunta agregada. Volume por camada (`aws s3 ls --summarize`): `raw/` 657,3 MiB (2 objetos), `silver/` 131,3 MiB (5 objetos), `gold/` 727,8 KiB (161 objetos) e `quarentena/` sem registros.
 - **Limitações e riscos:** três cópias do dado custam armazenamento; o `raw` pode conter dados pessoais (`user_id`) e exige controle de acesso.
 - **O que mudaria em outro cenário:** com dados sensíveis, aplicaria ciclo de vida (expirar o `raw` após N dias) e criptografia com chave própria.
 
 ### Regras de validação da silver e tratamento dos rejeitados
 - **Problema:** garantir tipos corretos e eliminar registros inválidos sem perder rastro deles.
-- **Escolha:** conversão de tipos (`ts` epoch para timestamp, `price` para decimal); descarte de `event_id` duplicado (mantém um); rejeição de nulos em campos obrigatórios, de `event_type` fora de `view/add_to_cart/purchase` e de `price` não positivo ou nulo. Cada rejeitado vai para `quarentena/` com uma coluna `motivo`. As regras ficam documentadas em `aws-lab/REGRAS_SILVER.md`. Taxa de rejeição por motivo: [PREENCHER].
+- **Escolha:** conversão de tipos (`ts` epoch para timestamp, `price` para decimal); descarte de `event_id` duplicado (mantém um); rejeição de nulos em campos obrigatórios, de `event_type` fora de `view/add_to_cart/purchase` e de `price` não positivo ou nulo. Cada rejeitado vai para `quarentena/` com uma coluna `motivo`. As regras ficam documentadas em `aws-lab/REGRAS_SILVER.md`. Taxa de rejeição medida em escala: 0% (0 de 5.000.000 de eventos e 0 de 250.000 produtos), porque o dataset gerado é limpo; cada regra foi validada em `tests/test_job_silver_gold.py` com um dataset sintético sujo (um registro por motivo, e `silver + quarentena` soma o total lido).
 - **Alternativas consideradas:** descartar os inválidos sem registro; corrigi-los (imputar preço).
 - **Por que a escolha:** descartar sem registro esconde problemas de qualidade na origem. Imputar preço inventaria receita. A quarentena permite auditar e reprocessar.
 - **Limitações e riscos:** a regra "preço inválido" depende da definição de negócio (preço zero em brinde?); a deduplicação por `event_id` mantém um registro arbitrário se os duplicados diferirem.
@@ -127,24 +127,24 @@
 
 ### Escolha das tabelas gold
 - **Problema:** entregar tabelas de negócio úteis, sendo uma delas a receita por categoria.
-- **Escolha:** `receita_por_categoria` (mesma regra do estágio `sql`, em escala) e [PREENCHER: segunda tabela, por exemplo `receita_por_usuario` ou `funil_por_event_type`].
-- **Alternativas consideradas:** [PREENCHER].
-- **Por que a escolha:** [PREENCHER: qual pergunta de negócio a segunda tabela responde].
+- **Escolha:** `receita_por_categoria` (mesma regra do estágio `sql`, em escala) e `eventos_por_dia` (eventos e receita por dia, categoria e tipo de evento), gravada em Parquet particionado por `ano`.
+- **Alternativas consideradas:** `receita_por_usuario`, que teria alta cardinalidade e traria `user_id`, dado pessoal (LGPD), para a camada de consumo; e `funil_por_event_type`, que já cabe em `eventos_por_dia`, porque ela traz o `event_type`.
+- **Por que a escolha:** responde "como a receita e o volume de eventos evoluem no tempo, por categoria?", e o `event_type` permite montar o funil (`view`, `add_to_cart`, `purchase`). A partição por `ano` também serve de demonstração de poda de partições no Athena.
 - **Limitações e riscos:** tabelas agregadas congelam uma visão; perguntas novas exigem recalcular a partir da silver.
 - **O que mudaria em outro cenário:** se as consultas variassem muito, manteria a silver particionada como fonte de consulta direta.
 
 ### Tipo e número de workers do job
 - **Problema:** processar 5 milhões de eventos no Glue com custo e tempo razoáveis.
-- **Escolha:** [PREENCHER: tipo (ex.: G.1X) e número de workers (mínimo do Glue 4.0 é 2), com o tempo medido].
+- **Escolha:** G.1X com 5 workers (5 DPU). O job completo (5.000.000 de eventos e 250.000 produtos) terminou em `SUCCEEDED` em 153 s e 765 DPU-segundos.
 - **Alternativas consideradas:** mais workers; G.2X.
-- **Por que a escolha:** [PREENCHER: tempo medido com volume pequeno e com o completo; justificar por que mais workers não compensariam].
+- **Por que a escolha:** medi só a execução completa no Glue; a validação com volume pequeno foi local, no container, sem Glue. O Glue cobra DPU-segundos, então mais workers custam aproximadamente o mesmo e só encurtariam uma execução de cerca de 2,5 minutos, em que o custo fixo de partida do Spark já pesa. Mais workers só compensariam em volumes maiores (cálculo para 1 TB por base em `nuvem.md`).
 - **Limitações e riscos:** o tempo de partida do Glue (minutos) pesa mais que o processamento em volumes pequenos; poucos workers atrasam a execução em volumes maiores.
 - **O que mudaria em outro cenário:** com 1 TB por base, extrapolaria o tempo medido e dimensionaria os workers (cálculo em `nuvem.md`).
 
 ### Organização física dos dados comparada no Athena
 - **Problema:** mostrar como a organização dos mesmos dados muda o volume escaneado e o tempo de consulta.
-- **Escolha:** [PREENCHER: as duas organizações comparadas, por exemplo Parquet sem partição vs. Parquet particionado por categoria, ou CSV vs. Parquet].
-- **Alternativas consideradas:** [PREENCHER].
-- **Por que a escolha:** [PREENCHER: bytes escaneados e tempo medidos no Athena, e a explicação: Parquet lê só as colunas usadas, e a partição evita ler arquivos fora do filtro].
+- **Escolha:** Parquet particionado por `ano` contra CSV, com o Parquet sem partição como terceira medição, todos sobre a mesma tabela `eventos_por_dia` e a mesma consulta (receita por categoria em 2026).
+- **Alternativas consideradas:** o Parquet sem partição, como termo de comparação intermediário. Outras chaves de partição (por categoria, com só 5 valores, ou por dia, com milhares de partições pequenas) não foram medidas.
+- **Por que a escolha:** bytes varridos: 18.703 B (Parquet particionado), 166.490 B (Parquet sem partição) e 2.158.972 B (CSV); tempo de execução: 790, 812 e 644 ms (uma medição cada, sem diferença conclusiva neste volume). O Parquet lê só as colunas usadas, e a partição por `ano` evita ler as outras nove pastas; o CSV precisa ler todas as colunas de todas as linhas. Detalhes em `nuvem.md`.
 - **Limitações e riscos:** partições demais geram muitos arquivos pequenos, que são lentos; particionar por coluna de alta cardinalidade piora tudo.
 - **O que mudaria em outro cenário:** escolheria a chave de partição pela coluna mais filtrada nas consultas reais.
