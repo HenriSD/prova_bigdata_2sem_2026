@@ -7,7 +7,7 @@
 - **Problema:** a correção constrói a imagem a partir do meu `Dockerfile` e executa `./run.sh` sem rede, então o ambiente precisa ser idêntico ao pedido (Python 3.10, JDK 17, versões do `requirements.txt`).
 - **Escolha:** `python:3.10-slim-bookworm` + `openjdk-17-jre-headless` + `procps`, depois `pip install -r requirements.txt` (o pyspark 3.5.1 já traz o Spark embutido). `JAVA_HOME` aponta para um link estável, e `COPY requirements.txt` vem antes do `COPY .` para aproveitar o cache de camadas.
 - **Alternativas consideradas:** `eclipse-temurin:17` com Python 3.10 instalado por cima; instalar um Spark standalone separado.
-- **Por que a escolha:** a imagem oficial do Python já fixa a 3.10, e o bookworm traz o JDK 17 em pacote; o pyspark do `pip` dispensa um Spark separado e mantém a versão presa ao `requirements.txt`. O `procps` é necessário porque o launcher do Spark usa `ps`. Os 20 testes passaram dentro do container construído por mim. Tamanho da imagem: [PREENCHER: `docker images mercadofacil`].
+- **Por que a escolha:** a imagem oficial do Python já fixa a 3.10, e o bookworm traz o JDK 17 em pacote; o pyspark do `pip` dispensa um Spark separado e mantém a versão presa ao `requirements.txt`. O `procps` é necessário porque o launcher do Spark usa `ps`. Os 20 testes passaram dentro do container construído por mim. Tamanho da imagem: 1,81 GB em disco (588 MB de conteúdo comprimido, medido com `docker images`).
 - **Limitações e riscos:** o *build* precisa de internet; a execução não. Se o `apt` mudar o nome do diretório do JDK, o `ln -s` com curinga falha.
 - **O que mudaria em outro cenário:** com várias versões de Python no mesmo projeto, usaria imagem multi-estágio ou `pyenv`.
 
