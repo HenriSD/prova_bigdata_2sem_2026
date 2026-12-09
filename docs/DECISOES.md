@@ -1,7 +1,5 @@
 # Decisões técnicas
 
-> Itens `[PREENCHER]` dependem de números medidos por você ou de decisões ainda não tomadas.
-> Releia tudo e ajuste com as suas palavras: o professor pode pedir que você explique cada escolha.
 
 ## Ambiente (Dockerfile)
 - **Problema:** a correção constrói a imagem a partir do meu `Dockerfile` e executa `./run.sh` sem rede, então o ambiente precisa ser idêntico ao pedido (Python 3.10, JDK 17, versões do `requirements.txt`).
@@ -55,7 +53,7 @@
 - **Problema:** prever se um evento é uma compra (`converteu`), com a configuração fixa do enunciado.
 - **Escolha:** `DecisionTreeClassifier(random_state=42)` com as features `price`, `price_ratio` e `user_bucket`, `train_test_split(test_size=0.3, random_state=42, shuffle=True)` e acurácia arredondada em 4 casas.
 - **Alternativas consideradas:** regressão logística; floresta aleatória.
-- **Por que a escolha:** é o modelo exigido pelo enunciado, para o resultado ser reproduzível. `event_type_idx` fica de fora porque é derivada do mesmo evento que gera o rótulo (`converteu = 1` quando o evento é `purchase`), o que é vazamento de dados: o modelo "acertaria" lendo a resposta. Acurácia obtida na amostra: 0,9444 (17 acertos em 18 exemplos de teste). Linha de base ("sempre não converteu"): cerca de 0,90, porque 54 dos 60 eventos não são compra. O ganho é pequeno e, com 18 exemplos de teste, muito instável.
+- **Por que a escolha:** é o modelo exigido pelo enunciado, para o resultado ser reproduzível. `event_type_idx` fica de fora porque é derivada do mesmo evento que gera o rótulo (`converteu = 1` quando o evento é `purchase`), o que é vazamento de dados: o modelo "acertaria" lendo a resposta. Acurácia obtida na amostra: 0,9444 (17 acertos em 18 exemplos de teste). Linha de base ("sempre não converteu"): cerca de 0,90, porque 54 dos 60 eventos não são compra. O ganho é de 1 acerto em 18 e, portanto, instável. Em escala (1,5 milhão de exemplos de teste) a acurácia cai para 0,8112, abaixo da linha de base de 0,90, compatível com ausência de sinal (0,9² + 0,1² = 0,82); ver `analise.md`.
 - **Limitações e riscos:** com classes desbalanceadas, a acurácia engana (quem prevê sempre "não comprou" já acerta a maioria); uma árvore sem poda tende ao sobreajuste.
 - **O que mudaria em outro cenário:** usaria precisão, revocação e AUC, validação cruzada e limite de profundidade.
 
@@ -63,7 +61,7 @@
 - **Problema:** classificar o sentimento de cada avaliação e contar os tokens, seguindo o léxico do enunciado.
 - **Escolha:** `text.split()` para os tokens; conta tokens que estão nos conjuntos de positivos e de negativos (comparação exata); mais positivos dá `pos`, mais negativos dá `neg`, empate (inclusive 0 a 0) dá `neu`. Conjuntos (`set`) tornam cada consulta O(1).
 - **Alternativas consideradas:** modelo treinado (TF-IDF + regressão logística); normalizar caixa e pontuação antes de comparar.
-- **Por que a escolha:** o contrato é literal e pede o léxico exato. Sem rótulos externos, um modelo treinado só teria o `rating` como proxy. Concordância entre sentimento e `rating`: [PREENCHER].
+- **Por que a escolha:** o contrato é literal e pede o léxico exato. Sem rótulos externos, um modelo treinado só teria o `rating` como proxy. Concordância entre sentimento e `rating`: 100% nos 1.250.000 reviews em escala (notas 1-2 `neg`, 3 `neu`, 4-5 `pos`), o que indica texto gerado a partir da nota.
 - **Limitações e riscos:** não trata negação ("não gostei" conta um positivo e um negativo), ironia, nem variações de grafia ou acento; o léxico é pequeno.
 - **O que mudaria em outro cenário:** com mais texto e rótulos, treinaria um classificador e normalizaria o texto.
 
@@ -79,7 +77,7 @@
 - **Problema:** gerar o dataset do dashboard com a participação percentual de cada categoria (`pct_share`).
 - **Escolha:** `pct_share = revenue / soma das revenue do arquivo × 100`, 2 casas decimais, ordenado por `rank`; se a soma for zero, devolve 0,00 em vez de dividir por zero.
 - **Alternativas consideradas:** calcular o percentual sobre a receita total de todas as categorias, e não só das 5 do arquivo.
-- **Por que a escolha:** o contrato define a soma do próprio arquivo de entrada. Por isso a soma dos percentuais dá ~100% e o gráfico de composição fecha. Gráficos: barras horizontais da receita por categoria (comparar magnitudes) e rosca da participação percentual (composição do todo); detalhes em `visualizacao.md`.
+- **Por que a escolha:** o contrato define a soma do próprio arquivo de entrada. Por isso a soma dos percentuais dá ~100% e o gráfico de composição fecha. Gráficos: barras horizontais da receita por categoria (comparar magnitudes) e barras em sequência do funil de conversão (visualização, carrinho, compra), com a participação percentual nos rótulos das barras; detalhes em `visualizacao.md`.
 - **Limitações e riscos:** o percentual refere-se ao top 5, não ao total da empresa; arredondar cada linha pode desviar a soma de 100%: na amostra, 48,76 + 37,42 + 13,83 = 100,01%.
 - **O que mudaria em outro cenário:** mostraria também "Outras categorias" para fechar 100% do faturamento.
 

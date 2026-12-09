@@ -1,7 +1,5 @@
 # Planejamento — Plataforma de dados da MercadoFacil
 
-> Rascunho. Troque os `[PREENCHER]` por números e datas reais e ajuste o texto às suas
-> palavras. Este arquivo deve ser o **primeiro commit** do projeto.
 
 ## 1. Problema de negócio
 
@@ -24,7 +22,7 @@ Perguntas que a plataforma deve responder:
 | O1 | Executar os 11 estágios via `./run.sh` | Todos terminam com código 0 sobre `data/amostra` |
 | O2 | Reproduzir o ambiente | `docker build` + testes passam no container, sem rede |
 | O3 | Garantir regras de formato | Ordenação, 2 casas decimais e cabeçalhos validados por testes automáticos |
-| O4 | Processar o dataset em escala na AWS | Glue Job `SUCCEEDED` sobre [PREENCHER: nº de eventos] eventos |
+| O4 | Processar o dataset em escala na AWS | Glue Job `SUCCEEDED` sobre 5.000.000 eventos |
 | O5 | Qualidade de dados | Registros inválidos isolados em `quarentena/` com motivo; taxa de rejeição reportada |
 | O6 | Consulta analítica | Receita por categoria consultável no Athena em menos de [PREENCHER] s |
 | O7 | Custo | Estimativa de ponta a ponta para 1 TB por base, com premissas e fontes |
@@ -40,8 +38,8 @@ Perguntas que a plataforma deve responder:
 | `titles` | TXT | Contagem de palavras (MapReduce) |
 | `features` | Parquet | Modelo de conversão |
 
-Fonte: `gerar_dados.py` (determinístico, semente 42). Amostra: [PREENCHER: nº de linhas por arquivo].
-Escala: 5 milhões de eventos, [PREENCHER: tamanho em GB].
+Fonte: `gerar_dados.py` (determinístico, semente 42). Amostra: 60 eventos, 10 produtos, 15 reviews, 10 títulos e 60 linhas de features.
+Escala: 5 milhões de eventos, 250 mil produtos e 1,25 milhão de reviews (cerca de 0,9 GiB somando todos os arquivos).
 
 ## 4. Ferramentas de Big Data (e por quê)
 
