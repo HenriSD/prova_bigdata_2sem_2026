@@ -13,7 +13,7 @@ from mfacil.io_utils import resolve_input, write_csv
 from mfacil.spark_session import get_spark
 
 
-def _write_chunks(src, dest, target_chunks=20, min_lines=1000):
+def _write_chunks(src, dest, target_chunks=20, min_lines=5):
     with open(src, encoding="utf-8") as f:
         total = sum(1 for line in f if line.strip())
     size = max(min_lines, -(-total // target_chunks))
